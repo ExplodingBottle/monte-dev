@@ -1,5 +1,5 @@
 # 2 Kernel Monte
-# $Id: Makefile,v 1.1 2001/08/28 14:53:30 ehendriks Exp $
+# $Id: Makefile,v 1.1.1.1 2001/08/28 14:53:30 ehendriks Exp $
 VERSION="%PACKAGE_VERSION%"
 
 prefix=

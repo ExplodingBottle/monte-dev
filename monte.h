@@ -17,7 +17,7 @@
  *  along with this program; if not, write to the Free Software
  *  Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA 02111-1307, USA.
  *
- *  $Id: monte.h,v 1.1 2001/08/28 14:53:30 ehendriks Exp $
+ *  $Id: monte.h,v 1.1.1.1 2001/08/28 14:53:30 ehendriks Exp $
  *--------------------------------------------------------------------*/
 #ifndef _MONTE_H
 #define _MONTE_H
