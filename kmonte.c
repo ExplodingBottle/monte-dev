@@ -18,7 +18,7 @@
  *  along with this program; if not, write to the Free Software
  *  Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA 02111-1307, USA.
  *
- *  $Id: kmonte.c,v 1.1 2001/08/28 14:53:30 ehendriks Exp $
+ *  $Id: kmonte.c,v 1.2 2001/08/28 14:58:54 ehendriks Exp $
  *--------------------------------------------------------------------*/
 
 #include <linux/config.h>
@@ -593,8 +593,6 @@ int init_module(void) {
     printk("monte: 2 Kernel Monte Version %s\n"
 	   "monte: Erik Arjan Hendriks <hendriks@lanl.gov>\n",
 	   PACKAGE_VERSION);
-
-    printk("DEBUG: monte_restart at %p (%s)\n", monte_restart, __DATE__);
 
     real_reboot = sys_call_table[__NR_reboot];
     sys_call_table[__NR_reboot] = sys_monte;
