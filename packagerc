@@ -1,0 +1,10 @@
+# packagerc: more information for the packager.
+
+version  Makefile monte.sgml
+version  monte.8 monte.spec
+
+webdocs  monte.sgml
+webextra monte-cards.jpg
+websed   web.sed
+
+exclude  monte-cards.jpg web.sed test.S
