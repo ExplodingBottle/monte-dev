@@ -2,6 +2,10 @@
  *  2 Kernel Monte a.k.a. Linux loading Linux on x86
  *
  *  Erik Arjan Hendriks <hendriks@lanl.gov>
+ *
+ *  This version is a derivative of the original two kernel monte
+ *  which is (C) 2000 Scyld.
+ *
  *  Copyright (C) 2000 Scyld Computing Corporation
  *
  *  This program is free software; you can redistribute it and/or modify
@@ -18,7 +22,35 @@
  *  along with this program; if not, write to the Free Software
  *  Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA 02111-1307, USA.
  *
- *  $Id: kmonte.c,v 1.2 2001/08/28 14:58:54 ehendriks Exp $
+ * Portions related to the alpha architecture are:
+ *
+ *  Copyright(C) 2001 University of California.  LA-CC Number 01-67.
+ *  This software has been authored by an employee or employees of the
+ *  University of California, operator of the Los Alamos National
+ *  Laboratory under Contract No.  W-7405-ENG-36 with the U.S.
+ *  Department of Energy.  The U.S. Government has rights to use,
+ *  reproduce, and distribute this software. If the software is
+ *  modified to produce derivative works, such modified software should
+ *  be clearly marked, so as not to confuse it with the version
+ *  available from LANL.
+ *
+ *  This software may be used and distributed according to the terms
+ *  of the GNU General Public License, incorporated herein by
+ *  reference to http://www.gnu.org/licenses/gpl.html.
+ *
+ *  This software is provided by the author(s) "as is" and any express
+ *  or implied warranties, including, but not limited to, the implied
+ *  warranties of merchantability and fitness for a particular purpose
+ *  are disclaimed.  In no event shall the author(s) be liable for any
+ *  direct, indirect, incidental, special, exemplary, or consequential
+ *  damages (including, but not limited to, procurement of substitute
+ *  goods or services; loss of use, data, or profits; or business
+ *  interruption) however caused and on any theory of liability,
+ *  whether in contract, strict liability, or tort (including
+ *  negligence or otherwise) arising in any way out of the use of this
+ *  software, even if advised of the possibility of such damage.
+ *
+ *  $Id: kmonte.c,v 1.3 2003/04/17 20:25:40 ehendriks Exp $
  *--------------------------------------------------------------------*/
 
 #include <linux/config.h>
@@ -35,8 +67,9 @@
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/pagemap.h>
-#include <linux/malloc.h>
+#include <linux/slab.h>
 #include <linux/pci.h>
+#include <linux/reboot.h>
 #include <asm/uaccess.h>
 #include <asm/unistd.h>
 #include <asm/pgtable.h>
@@ -83,21 +116,14 @@ void m_pg_list_free(void) {
 }
 
 /* This function borrowed from the /proc file system. */
+
 static
-unsigned long get_phys_addr(unsigned long ptr) {
+unsigned long get_phys_addr_(pgd_t *pgd, unsigned long ptr) {
     pgd_t *page_dir;
     pmd_t *page_middle;
     pte_t pte;
 
-    if (!current->mm || ptr >= TASK_SIZE)
-	return 0;
-    /* Check for NULL pgd .. shouldn't happen! */
-    if (!current->mm->pgd) {
-	printk("get_phys_addr: pid %d has NULL pgd!\n", current->pid);
-	return 0;
-    }
-
-    page_dir = pgd_offset(current->mm,ptr);
+    page_dir = pgd + pgd_index(ptr);
     if (pgd_none(*page_dir))
 	return 0;
     if (pgd_bad(*page_dir)) {
@@ -116,8 +142,28 @@ unsigned long get_phys_addr(unsigned long ptr) {
     pte = *pte_offset(page_middle,ptr);
     if (!pte_present(pte))
 	return 0;
+
+    /* This will probably break with DISCONTIGMEM */
+    return ((pte_page(pte) - mem_map) << PAGE_SHIFT) | (ptr & ~PAGE_MASK);
+#if 0
+    /* only works on x86 */
     return (pte_val(pte) & PAGE_MASK) + (ptr & ~PAGE_MASK);
+#endif
 }
+
+static
+unsigned long get_phys_addr(unsigned long ptr) {
+    if (!current->mm || ptr >= TASK_SIZE)
+	return 0;
+    /* Check for NULL pgd .. shouldn't happen! */
+    if (!current->mm->pgd) {
+	printk("get_phys_addr: pid %d has NULL pgd!\n", current->pid);
+	return 0;
+    }
+
+    return get_phys_addr_(current->mm->pgd, ptr);
+}
+
 
 static
 int m_setup_page_list(struct monte_region_t *regions, int nregions) {
@@ -150,7 +196,8 @@ int m_setup_page_list(struct monte_region_t *regions, int nregions) {
     for (i=0; i < nregions; i++) {
 	for (j=0; j < regions[i].size; j += PAGE_SIZE) {
 	    pg->relocs[pg_idx].dest = ((unsigned long)regions[i].destaddr)+j;
-	    pg->relocs[pg_idx].src  = get_phys_addr(((unsigned long)regions[i].addr)+j);
+	    pg->relocs[pg_idx].src  = get_phys_addr(((unsigned long)
+						     regions[i].addr)+j);
 	    if (pg->relocs[pg_idx].src == 0) {
 		printk("monte: page not present in page list load!\n");
 		return -ENOMEM;
@@ -187,14 +234,23 @@ int m_check_page_list(void) {
 		/* We have a winner, swap these two pages. */
 		if (pg2->relocs[pg2i].src == pg1->relocs[pg1i].dest) {
 		    /* Swap page contents */
-		    memcpy(tmp_page, phys_to_virt(pg1->relocs[pg1i].src), PAGE_SIZE);
-		    memcpy(phys_to_virt(pg1->relocs[pg1i].src), phys_to_virt(pg2->relocs[pg2i].src), PAGE_SIZE);
-		    memcpy(phys_to_virt(pg2->relocs[pg2i].src), tmp_page, PAGE_SIZE);
+		    memcpy(tmp_page, phys_to_virt(pg1->relocs[pg1i].src),
+			   PAGE_SIZE);
+		    memcpy(phys_to_virt(pg1->relocs[pg1i].src),
+			   phys_to_virt(pg2->relocs[pg2i].src), PAGE_SIZE);
+		    memcpy(phys_to_virt(pg2->relocs[pg2i].src),
+			   tmp_page, PAGE_SIZE);
 		    /* Swap "src" pointers */
-		    tmp = pg1->relocs[pg1i].src; pg1->relocs[pg1i].src = pg2->relocs[pg2i].src; pg2->relocs[pg2i].src = tmp;
+		    tmp = pg1->relocs[pg1i].src;
+		    pg1->relocs[pg1i].src = pg2->relocs[pg2i].src;
+		    pg2->relocs[pg2i].src = tmp;
 		    break;
 		}
-		pg2i++; if (pg2i == MONTE_RELOCS_PER_PAGE) { pg2 = pg2->next; pg2i = 0; }
+		pg2i++;
+		if (pg2i == MONTE_RELOCS_PER_PAGE) {
+		    pg2 = pg2->next;
+		    pg2i = 0;
+		}
 	    }
 	    if (!pg2) {
 		/* Also check on the pages used as indirect pages. */
@@ -219,13 +275,47 @@ int m_check_page_list(void) {
 		}
 	    }
 	}
-	pg1i++; if (pg1i == MONTE_RELOCS_PER_PAGE) { pg1 = pg1->next; pg1i = 0;}
+	pg1i++; if (pg1i == MONTE_RELOCS_PER_PAGE) { pg1=pg1->next; pg1i=0;}
     }
     printk("done\n");
     free_page((unsigned long) tmp_page);
     return 0;
 }
 
+/* Allocate a free page that we can count on not getting clobbered
+ * during our relocation step. */
+static unsigned long m_get_free_page(void) __attribute__((unused));
+static
+unsigned long m_get_free_page(void) {
+    int i;
+    struct monte_reloc_page_t *pg;
+    unsigned long page;
+
+    if (!(page = get_free_page(GFP_KERNEL)))
+	return 0;
+
+    pg = m_pg_list;
+    while (pg) {
+	for (i=0; i < MONTE_RELOCS_PER_PAGE; i++) {
+	    if (virt_to_phys((void*)page) == pg->relocs[i].dest) {
+		/* Found a collision */
+		printk("c");
+		/* move the data */
+		memcpy((void*)page,phys_to_virt(pg->relocs[i].src),PAGE_SIZE);
+
+		/* Update page pointers */
+		page = (unsigned long)phys_to_virt(pg->relocs[i].src);
+		pg->relocs[i].src = pg->relocs[i].dest;
+		goto found_hit;
+	    }
+	}
+	pg = pg->next;
+    }
+ found_hit:
+    return page;
+}
+
+static void m_make_phys(void) __attribute__((unused));
 static
 void m_make_phys(void) {
     struct  monte_reloc_page_t *pg;
@@ -240,19 +330,36 @@ void m_make_phys(void) {
     }
 }
 
+static void m_make_virt(void) __attribute__((unused));
+static
+void m_make_virt(void) {
+    int i;
+    struct  monte_reloc_page_t *pg;
+    /* Convert all the pointers to virtual addresses.  The next
+     * pointers will be ok but the page addresses are all physical. */
+    pg = m_pg_list;
+    while (pg) {
+	for (i=0; i < MONTE_RELOCS_PER_PAGE; i++) {
+	    if (pg->relocs[i].src) {
+		pg->relocs[i].src  = (long)phys_to_virt(pg->relocs[i].src);
+		pg->relocs[i].dest = (long)phys_to_virt(pg->relocs[i].dest);
+	    }
+	}
+	pg = pg->next;
+    }
+}
+
 /*--------------------------------------------------------------------
  *  Syscall interface
  *------------------------------------------------------------------*/
 static int monte_restart(unsigned long entry_addr, unsigned long flags);
 int (*real_reboot)(int, int, int, void *);
 
+static struct semaphore monte_sem;
 asmlinkage int sys_monte(int magic1, int magic2, int cmd, void *arg) {
     int err;
     struct monte_param_t  param;
     struct monte_region_t *regions=0;
-    static struct semaphore monte_sem;
-
-    init_MUTEX(&monte_sem);
 
     MOD_INC_USE_COUNT;
     if (magic1 != MONTE_MAGIC_1 || magic2 != MONTE_MAGIC_2) {
@@ -271,11 +378,13 @@ asmlinkage int sys_monte(int magic1, int magic2, int cmd, void *arg) {
 	err = -EFAULT;
 	goto out;
     }
-    if (!(regions = kmalloc(sizeof(struct monte_region_t)*param.nregions, GFP_KERNEL))) {
+    if (!(regions = kmalloc(sizeof(struct monte_region_t)*param.nregions,
+			    GFP_KERNEL))) {
 	err = -ENOMEM;
 	goto out;
     }
-    if (copy_from_user(regions, param.regions, sizeof(*regions)*param.nregions)) {
+    if (copy_from_user(regions, param.regions,
+		       sizeof(*regions)*param.nregions)) {
 	err = -EFAULT;
 	goto out;
     }
@@ -286,8 +395,8 @@ asmlinkage int sys_monte(int magic1, int magic2, int cmd, void *arg) {
     
     if (param.flags & MONTE_NOT_REALLY) { err = 0; goto out1; }
 
-    printk("monte: restarting system in 3 seconds...\n");
-    {unsigned long now=jiffies;while(jiffies<(now+3*HZ))schedule();}
+    printk("monte: restarting system in 2 seconds...\n");
+    {unsigned long now=jiffies;while(jiffies<(now+2*HZ))schedule();}
     err = monte_restart(param.entrypoint, param.flags);
     printk("monte: failure (errno = %d)\n", -err);
 
@@ -302,8 +411,51 @@ asmlinkage int sys_monte(int magic1, int magic2, int cmd, void *arg) {
 }
 
 
+/* Functions to turn off PCI bus masters.  This doesn't seem to be a
+ * good thing to do in practice.  Unloading drivers before hand is a
+ * better mechanism to turn things off. */
+#ifdef CONFIG_PCI
+static
+void monte_pci_disable_bus(struct pci_bus *bus) {
+    struct pci_dev *dev;
+    u16 cmd;
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(2,3,1)
+    for (dev=bus->devices; dev!=NULL; dev=dev->next) {
+#else
+    struct list_head *l;
+    for (l=bus->devices.next; l != &bus->devices; l=l->next) {
+	dev = pci_dev_b(l);
+#endif
+	pcibios_read_config_word(dev->bus->number, dev->devfn,
+				 PCI_COMMAND, &cmd);
+	cmd &= ~PCI_COMMAND_MASTER;
+	pcibios_write_config_word(dev->bus->number, dev->devfn,
+				  PCI_COMMAND, cmd);
+    }
+}
+
+static
+void monte_pci_disable(void) {
+    /* Turn off PCI bus masters to keep them from scribbling on our
+     * memory later on. */
+    if (pcibios_present()) {
+#if LINUX_VERSION_CODE < KERNEL_VERSION(2,3,1)
+	struct pci_bus *bus;
+	for (bus=&pci_root; bus != NULL; bus=bus->next)
+	    monte_pci_disable_bus(bus);
+#else
+	struct list_head *l;
+	for (l=pci_root_buses.next; l != &pci_root_buses; l=l->next)
+	    monte_pci_disable_bus(pci_bus_b(l));
+#endif
+    }
+}
+#endif /* CONFIG_PCI */
+
+#if defined(__i386__)
 /*-------------------------------------------------------------------------
- * Machine restart code
+ * Machine restart code - x86
  *-----------------------------------------------------------------------*/
 static unsigned long long
 real_mode_gdt_entries [] = {
@@ -454,45 +606,6 @@ static void real_mode_switch(struct monte_reloc_page_t *mem_list,
 __asm__ (".text\n""real_mode_switch_end:\n");
 extern char real_mode_switch_end[];
 
-/* Functions to turn off PCI bus masters.  This doesn't seem to be a
- * good thing to do in practice.  Unloading drivers before hand is a
- * better mechanism to turn things off. */
-#ifdef CONFIG_PCI
-static
-void monte_pci_disable_bus(struct pci_bus *bus) {
-    struct pci_dev *dev;
-    u16 cmd;
-
-#if LINUX_VERSION_CODE < KERNEL_VERSION(2,3,1)
-    for (dev=bus->devices; dev!=NULL; dev=dev->next) {
-#else
-    struct list_head *l;
-    for (l=bus->devices.next; l != &bus->devices; l=l->next) {
-	dev = pci_dev_b(l);
-#endif
-	pcibios_read_config_word(dev->bus->number, dev->devfn, PCI_COMMAND, &cmd);
-	cmd &= ~PCI_COMMAND_MASTER;
-	pcibios_write_config_word(dev->bus->number, dev->devfn, PCI_COMMAND, cmd);
-    }
-}
-
-static
-void monte_pci_disable(void) {
-    /* Turn off PCI bus masters to keep them from scribbling on our
-     * memory later on. */
-    if (pcibios_present()) {
-#if LINUX_VERSION_CODE < KERNEL_VERSION(2,3,1)
-	struct pci_bus *bus;
-	for (bus=&pci_root; bus != NULL; bus=bus->next)
-	    monte_pci_disable_bus(bus);
-#else
-	struct list_head *l;
-	for (l=pci_root_buses.next; l != &pci_root_buses; l=l->next)
-	    monte_pci_disable_bus(pci_bus_b(l));
-#endif
-    }
-}
-#endif /* CONFIG_PCI */
 
 static
 void restore_xt_pic(void) {
@@ -559,7 +672,8 @@ int monte_restart(unsigned long entry_addr, unsigned long flags) {
 
     /* Prep the hardware to restart */
 #ifdef CONFIG_PCI
-    if (flags & MONTE_PCI_DISABLE) monte_pci_disable();	/* Turn off PCI bus masters */
+    if (flags & MONTE_PCI_DISABLE)
+	monte_pci_disable();	/* Turn off PCI bus masters */
 #endif
     if (!(flags & MONTE_PROTECTED)) restore_xt_pic();
     
@@ -583,7 +697,194 @@ int monte_restart(unsigned long entry_addr, unsigned long flags) {
     /* NOT REACHED */
     while(1);			/* Shut up gcc. */
 }
+#endif /* defined(__i386__) */
+/*-------------------------------------------------------------------------
+ * Machine restart code - Alpha
+ *-----------------------------------------------------------------------*/
+#if defined(__alpha__)
+#include <asm/hwrpb.h>
+/*#include <asm/mmu_context.h>*/
+/*#include <asm/irq.h>*/
 
+static
+int map_page(struct pcb_struct *pcb, unsigned long virt, unsigned long phys) {
+    pgd_t *pgd_table;
+    pgd_t *pgd;
+    pmd_t *pmd;
+    pte_t *pte;
+
+    if (!pcb->ptbr) {
+	pgd_table = (void *)m_get_free_page();
+	memset(pgd_table, 0, PAGE_SIZE);
+	pcb->ptbr = virt_to_phys(pgd_table) >> PAGE_SHIFT;
+	pcb->flags = 1;		/*  1 = FEN (floating point enable) */
+    }
+    pgd_table = phys_to_virt(pcb->ptbr << PAGE_SHIFT);
+    pgd = pgd_table + pgd_index(virt);
+    if (pgd_none(*pgd)) {
+	/* allocate middle */
+	pmd = (void*) m_get_free_page();
+	memset(pmd, 0, PAGE_SIZE);
+	pgd_set(pgd, pmd);
+    }
+    pmd = pmd_offset(pgd, virt);
+
+    if (pmd_none(*pmd)) {
+	/* Allocate pte table */
+	pte = (void *) m_get_free_page();
+	memset(pte, 0, PAGE_SIZE);
+	pmd_set(pmd, pte);
+    }
+    pte = pte_offset(pmd, virt);
+    *pte = mk_pte_phys(phys, PAGE_KERNEL);
+    return 0;
+}
+
+#if 0
+/* Note: This POST tidbit (which is only for debugging) won't work on
+ * all alpha boards.  Stupid DEC can't even design an architecture
+ * where "outb" is consistent. *sigh* This stuff works on tsunami type
+ * boards and I think it requires an EV6 or better... */
+#define STR(x) #x
+#define POST(x) \
+	 /* POST */            \
+	 "    lda     $23, "STR(x)"($31) \n" \
+	 "    lda     $24, 0x80($31) \n" \
+	 "    ldah    $22,-1($31)    \n" /* generate tsunami IO base */ \
+	 "    lda     $22,16511($22) \n" \
+	 "    sll     $22,0x1a,$22   \n" \
+	 "    addq    $24,$22,$24    \n" /* add it to arg */ \
+	 "    stb     $23, 0($24)    \n" \
+	 "    mb                     \n"
+#else
+#define POST(x) 
+#endif
+
+/* Alpha page relocation code */
+__asm__
+(/* memcpy everything in the relocation list */
+ ".text                       \n"
+ ".align 4                    \n"
+ "relocate_start:             \n"
+
+ POST(0xf1)
+ "    mov     $16, $9         \n" /* save arguments */
+ "    mov     $17, $10        \n"
+ "    mov     $18, $16        \n" /* PAL_swpctx */
+ "    call_pal 48             \n"
+ POST(0xf2)
+ "    lda     $16, -2         \n" /* tbia(); */
+ "    call_pal 51             \n"
+ POST(0xf3)
+ "1:                          \n"
+ "    beq     $9, 4f          \n"
+ /* memcpy 1 page a0 ($9) contains address of monte_reloc_t */
+ "    ldq     $2, 8($9)       \n" /* src */
+ "    ldq     $3, 0($9)       \n" /* dest */
+ "    beq     $2, 3f          \n" /* skip if src == 0    */
+ "    beq     $3, 3f          \n" /* skip if dest == 0   */
+ "    cmpeq   $2, $3, $4      \n" /* skip if src == dest */
+ "    bne     $4, 3f          \n"
+ "    lda     $4, 8192($31)   \n" /* page size (aka loop counter) */
+ "2:                          \n"
+ "    beq     $4, 3f          \n" /* check if finished */
+ "    ldq     $5, 0($2)       \n" /* copy word */
+ "    stq     $5, 0($3)       \n"
+ "    addq    $2, 8, $2       \n" /* update pointers */
+ "    addq    $3, 8, $3       \n"
+ "    subq    $4, 8, $4       \n"
+ "    br      2b              \n"
+ "3:                          \n"
+
+ "    lda     $9, 16($9)      \n" /* move pointer to next record */
+ "    lda     $2, 0x1fff($31) \n" /* check if we're at the end */
+ "    and     $9, $2, $3      \n" /* mask off offset within page */
+ "    lda     $2, 8176        \n" 
+ "    cmpeq   $2, $3, $4      \n" /* are we at end of page ? */
+ "    beq     $4, 1b          \n" /* no: do next relocation */
+ "     ldq    $9, 0($9)       \n" /* yes: follow next pointer */
+ "     br     1b              \n"
+
+ /* Relocation finished, do jump */
+ "4:                          \n"
+ POST(0xff)
+ "    mov     $10, $27        \n" /* call in the ELF approved way  */
+ "    jmp     $26,($27)       \n"
+
+ /* This is the dummy SRM fixup function */
+ "do_fixup:                   \n"
+ POST(0xAA)
+ "    mov     $31, $0         \n" /* return zero */
+ "    ret     $31,($26),1     \n"
+ "relocate_end:               \n"
+ ".previous                   \n");
+extern void relocate_start;
+extern void relocate_end;
+extern void do_fixup;
+
+static
+int monte_restart(unsigned long entry_addr, unsigned long flags) {
+    /*int err;*/
+    long i, j;
+    void *code;
+    struct pcb_struct *pcb;
+    struct crb_struct *crb;
+
+    /* This page holds PCB, code relocator, dummy PCB. */
+    code = (void *) m_get_free_page();
+    if (!code) return -ENOMEM;
+
+    pcb = code;
+    code += sizeof(*pcb);
+    memcpy(code, &relocate_start, &relocate_end - &relocate_start);
+
+    memset(pcb, 0, sizeof(*pcb)); /* initialize PCB */
+    printk("monte: Mapping HWRPB at %p\n", INIT_HWRPB);
+    for (i=0; i < (hwrpb->size + PAGE_SIZE-1) / PAGE_SIZE; i++)
+	map_page(pcb, (unsigned long) INIT_HWRPB + PAGE_SIZE*i,
+		 hwrpb->phys_addr + PAGE_SIZE * i);
+    printk("monte: Mapping CRB.\n");
+    crb = ((void *)hwrpb) + hwrpb->crb_offset;
+    for (i=0; i < crb->map_entries; i++) {
+	for (j=0; j < crb->map[i].count; j++)
+	    map_page(pcb, crb->map[i].va + PAGE_SIZE*j,
+		     crb->map[i].pa + PAGE_SIZE*j);
+    }
+    /* This is a big hack...  srm_fixup just doesn't seem to work so
+     * we replace the call address with a dummy function provided by
+     * us.  This *should* be ok as long as we're booting Linux and
+     * that kernel wants to map it in the same place as us.
+     */
+    printk("monte: inserting wrench into CRB.\n");
+    crb->fixup_va->address = (long)code + (&do_fixup - &relocate_start);
+
+    map_page(pcb, 0xfffffffe00000000, pcb->ptbr << PAGE_SHIFT);	/*necessary?*/
+
+    /* Prep the hardware to restart */
+#ifdef CONFIG_PCI
+    if (flags & MONTE_PCI_DISABLE)
+	monte_pci_disable();	/* Turn off PCI bus masters */
+#endif
+
+    /* The alpha kernel uses an odd identy mapping starting at
+     * IDENT_ADDR which is not dependent on page tables.  This is
+     * convenient since we can use kernel virtual addresses in our
+     * relocation code without having to worry at all about clobbering
+     * our page tables. */
+    m_make_virt();	/* convert our lists to all virtual addresses */
+    cli();		/* interrupts are bad while re-arranging */
+
+    /* clean up hardware state */
+    if (alpha_mv.kill_arch)
+	alpha_mv.kill_arch(LINUX_REBOOT_CMD_RESTART);
+
+    pcb->ksp = ((long)pcb)+(PAGE_SIZE&~7); /* to keep swpctx happy... */
+    ((void(*)(void *, long, long))code)(m_pg_list, entry_addr,
+					virt_to_phys(pcb));
+    /* NOT REACHED */
+    while(1);			/* shut-up, gcc */
+}
+#endif
 
 /*--------------------------------------------------------------------
  *  Module mechanics
@@ -593,6 +894,7 @@ int init_module(void) {
     printk("monte: 2 Kernel Monte Version %s\n"
 	   "monte: Erik Arjan Hendriks <hendriks@lanl.gov>\n",
 	   PACKAGE_VERSION);
+    init_MUTEX(&monte_sem);
 
     real_reboot = sys_call_table[__NR_reboot];
     sys_call_table[__NR_reboot] = sys_monte;

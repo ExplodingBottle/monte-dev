@@ -1,16 +1,30 @@
 # 2 Kernel Monte
-# $Id: Makefile,v 1.1 2001/08/28 14:53:30 ehendriks Exp $
-VERSION="%PACKAGE_VERSION%"
+# $Id: Makefile,v 1.2 2003/04/17 20:25:40 ehendriks Exp $
+VERSION:="none"
 
-prefix=
-CC=gcc
-CFLAGS=-Wall -g -DPACKAGE_VERSION='$(VERSION)'
-AS86=as86
-LD86=ld86
-CPP=gcc -E
+prefix:=
+CC:=gcc
+CFLAGS:=-Wall -g -DPACKAGE_VERSION='$(VERSION)'
+AS86:=as86
+LD86:=ld86
+CPP:=gcc -E
+
+KCC:=$(CC)
 
 LINUX=/usr/src/linux
-KCFLAGS=-Wall -O2 -I$(LINUX)/include -D__KERNEL__ -DMODULE -DPACKAGE_VERSION='$(VERSION)'
+KCFLAGS=-Wall -O2 -I$(LINUX)/include -D__KERNEL__ -DMODULE $(EXTRAKDEFS) -DPACKAGE_VERSION='$(VERSION)'
+
+ARCH:=$(shell uname -m | sed -e s/i.86/i386/ -e s/sun4u/sparc64/ -e s/arm.*/arm/ -e s/sa110/arm/)
+ifeq ($(ARCH),i386)
+    KCFLAGS+=-pipe -fno-strength-reduce
+endif
+ifeq ($(ARCH),sparc)
+    KCFLAGS+=-m32 -pipe -mno-fpu -fcall-used-g5 -fcall-used-g7
+endif
+ifeq ($(ARCH),alpha)
+    KCFLAGS+=-pipe -mno-fp-regs -ffixed-8 -mcpu=ev6
+endif
+
 
 all: monte kmonte.o libmonte.a
 clean:
@@ -18,11 +32,10 @@ clean:
 	rm -f monte.txt monte*.html
 
 kmonte.o: kmonte.c monte.h
-	$(CC) $(KCFLAGS) -c -o $@ $<
-
+	$(KCC) $(KCFLAGS) -c -o $@ $<
 
 monte: monte.c monte.h libmonte.a
-	$(CC) $(CFLAGS) -o $@ $< -L. -lmonte
+	$(CC) $(CFLAGS) -o $@ $< -L. -lmonte -lz
 
 libmonte.o: libmonte.c monte.h
 	$(CC) $(CFLAGS) -c -o $@ $<
@@ -38,7 +51,9 @@ libmonte.a: libmonte.o
 #	$(CC) -o $@ $<
 
 install: kmonte.o monte kver
-	kver=`./kver kmonte.o` && install -m 644 kmonte.o $(prefix)/lib/modules/$$kver/misc
+	kver=`./kver kmonte.o` && \
+	    mkdir -p $(prefix)/lib/modules/$$kver/misc && \
+	    install -m 644 kmonte.o $(prefix)/lib/modules/$$kver/misc
 	install -m 644 monte.8  $(prefix)/usr/man/man8
 	install -m 755 monte    $(prefix)/sbin
 

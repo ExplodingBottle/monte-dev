@@ -1,0 +1,49 @@
+$Id: linux-2.4.17-save_real_mode_conf.patch,v 1.1 2003/04/17 20:25:42 ehendriks Exp $
+
+--- linux-2.4.17/arch/i386/config.in~	Tue Jan 15 14:38:48 2002
++++ linux-2.4.17/arch/i386/config.in	Tue Jan 22 09:42:06 2002
+@@ -156,6 +156,7 @@
+ fi
+ tristate 'Toshiba Laptop support' CONFIG_TOSHIBA
+ tristate 'Dell laptop support' CONFIG_I8K
++bool 'Save real mode setup data' CONFIG_SAVE_REAL_MODE_CONF
+ 
+ tristate '/dev/cpu/microcode - Intel IA32 CPU microcode support' CONFIG_MICROCODE
+ tristate '/dev/cpu/*/msr - Model-specific register support' CONFIG_X86_MSR
+--- linux-2.4.17/arch/i386/kernel/setup.c~	Fri Dec 21 10:41:53 2001
++++ linux-2.4.17/arch/i386/kernel/setup.c	Tue Jan 22 09:35:04 2002
+@@ -779,12 +779,20 @@
+ 	}
+ }
+ 
++#ifdef CONFIG_SAVE_REAL_MODE_CONF
++char real_mode_conf[PAGE_SIZE];
++#endif
++
+ void __init setup_arch(char **cmdline_p)
+ {
+ 	unsigned long bootmap_size, low_mem_size;
+ 	unsigned long start_pfn, max_pfn, max_low_pfn;
+ 	int i;
+ 
++#ifdef CONFIG_SAVE_REAL_MODE_CONF
++	memcpy(real_mode_conf, empty_zero_page, PAGE_SIZE);
++#endif
++
+ #ifdef CONFIG_VISWS
+ 	visws_get_board_type_and_rev();
+ #endif
+--- linux-2.4.17/arch/i386/kernel/i386_ksyms.c~	Tue Jan 15 14:38:48 2002
++++ linux-2.4.17/arch/i386/kernel/i386_ksyms.c	Tue Jan 22 09:36:35 2002
+@@ -37,6 +37,11 @@
+ EXPORT_SYMBOL(machine_real_restart);
+ #endif
+ 
++#ifdef CONFIG_SAVE_REAL_MODE_CONF
++extern char real_mode_conf[];
++EXPORT_SYMBOL_NOVERS(real_mode_conf);
++#endif
++
+ #ifdef CONFIG_SMP
+ extern void FASTCALL( __write_lock_failed(rwlock_t *rw));
+ extern void FASTCALL( __read_lock_failed(rwlock_t *rw));

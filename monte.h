@@ -17,7 +17,7 @@
  *  along with this program; if not, write to the Free Software
  *  Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA 02111-1307, USA.
  *
- *  $Id: monte.h,v 1.1 2001/08/28 14:53:30 ehendriks Exp $
+ *  $Id: monte.h,v 1.2 2003/04/17 20:25:42 ehendriks Exp $
  *--------------------------------------------------------------------*/
 #ifndef _MONTE_H
 #define _MONTE_H
@@ -52,10 +52,10 @@ struct monte_param_t {
 /* Functions for use by normal humans... */
 struct monte_boot_t;
 struct monte_boot_t *monte_new(int flags);
-int  monte_boot(struct monte_boot_t *boot);
-int  monte_load_linux_kernel_from_fd(struct monte_boot_t *boot, int fd);
-int  monte_load_linux_command_line  (struct monte_boot_t *boot, char *cmdline);
-int  monte_load_linux_initrd_from_fd(struct monte_boot_t *boot, int fd);
+int monte_boot(struct monte_boot_t *boot);
+int monte_load_linux_kernel(struct monte_boot_t *, const void *, long);
+int monte_load_linux_initrd(struct monte_boot_t *, const void *, long);
+int monte_load_linux_command_line  (struct monte_boot_t *boot, char *cmdline);
 
 #endif
 /*

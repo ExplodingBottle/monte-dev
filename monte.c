@@ -3,6 +3,9 @@
  *  monte.c:  Command line utility to use kernel monte.
  *
  *  Erik Arjan Hendriks <hendriks@lanl.gov>
+ *
+ *  This version is a derivative of the original also written by me.
+ *
  *  Copyright (C) 2000 Scyld Computing Corporation
  *
  *  This program is free software; you can redistribute it and/or modify
@@ -19,7 +22,7 @@
  *  along with this program; if not, write to the Free Software
  *  Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA 02111-1307, USA.
  *
- *  $Id: monte.c,v 1.1 2001/08/28 14:53:30 ehendriks Exp $
+ *  $Id: monte.c,v 1.2 2003/04/17 20:25:42 ehendriks Exp $
  *--------------------------------------------------------------------*/
 #include <stdlib.h>
 #include <stdio.h>
@@ -48,6 +51,33 @@ void usage(char *arg0) {
 	    , arg0);
 }
 
+#define CHUNK 65536
+int load_file(int fd, void ** data, long *size) {
+    int r;
+    long  bytes=0;
+    int   bsize=0;
+    void *buffer=0, *tmp;
+
+    r = 0;
+    do {
+	bytes += r;
+	if (bytes == bsize) {
+	    bsize += CHUNK;
+	    tmp = realloc(buffer, bsize+CHUNK);
+	    if (!tmp) {
+		fprintf(stderr, "Out of memory.\n");
+		if (buffer) free(buffer);
+		return -1;
+	    }
+	    buffer = tmp;
+	}
+	r = read(fd, buffer + bytes, bsize - bytes);
+    } while (r > 0);
+    *data = buffer;
+    *size = bytes;
+    return 0;
+}
+
 int main(int argc, char *argv[]) {
     int i, len, c;
     char *initrd_name=0;
@@ -56,6 +86,8 @@ int main(int argc, char *argv[]) {
     int initrd_fd = -1;
     struct monte_boot_t *boot;
     int flags = 0;
+    void *buffer;
+    long buffer_size;
 
     while((c = getopt(argc, argv, "i:vhdsn"))!=EOF) {
 	switch(c) {
@@ -67,7 +99,8 @@ int main(int argc, char *argv[]) {
 	    exit(0);
 	case 'i':
 	    if (initrd_name) {
-		fprintf(stderr, "%s: Only one initrd image allowed.\n", argv[0]);
+		fprintf(stderr, "%s: Only one initrd image allowed.\n",
+			argv[0]);
 		exit(1);
 	    }
 	    initrd_name = optarg;
@@ -134,12 +167,23 @@ int main(int argc, char *argv[]) {
 	if (i+1 < argc) strcat(command_line, " ");
     }
 
-    monte_load_linux_kernel_from_fd(boot, kernel_fd);
-    monte_load_linux_command_line(boot, command_line);
-    if (initrd_fd != -1)
-	monte_load_linux_initrd_from_fd(boot, initrd_fd);
+    /* The kernel image must be done first so that we know where to
+     * place arguments and other stuff that comes later */
+    if (load_file(kernel_fd, &buffer, &buffer_size))
+	exit(1);
+    monte_load_linux_kernel(boot, buffer, buffer_size);
+    free(buffer);
     close(kernel_fd);
-    close(initrd_fd);
+
+    if (initrd_fd != -1) {
+	if (load_file(initrd_fd, &buffer, &buffer_size))
+	    exit(1);
+	monte_load_linux_initrd(boot, buffer, buffer_size);
+	free(buffer);
+	close(initrd_fd);
+    }
+
+    monte_load_linux_command_line(boot, command_line);
 
     if (monte_boot(boot) == -1) {
 	perror("monte");		/* monte reboot failed. */
